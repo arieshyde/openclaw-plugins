@@ -1,0 +1,35 @@
+{
+  "id": "question-enhancer",
+  "name": "问题增强器",
+  "description": "提供手动提示词增强与增强全文查看。",
+  "version": "1.0.0",
+  "categories": [
+    "context"
+  ],
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "model": {
+        "type": "string",
+        "default": "maas-aliyun/deepseek-v4.1-flash-1017",
+        "description": "用于问题增强的模型引用。"
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "default": 15000,
+        "minimum": 1,
+        "description": "单次问题增强的基础超时时间（毫秒），实际超时随输入长度增加，最高 300000 毫秒。"
+      }
+    }
+  },
+  "controlUi": {
+    "entry": "dist/control-ui/1d903f9a607173908973fe0b9a78f41d49ef34282b2bbab0655c773a20712d78/index.js"
+  },
+  "contracts": {
+    "tools": []
+  }
+}
