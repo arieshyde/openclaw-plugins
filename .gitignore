@@ -1,25 +1,47 @@
-# Build and Release Folders
-bin-debug/
-bin-release/
-[Oo]bj/
-[Bb]in/
-
-# Other files and folders
-.settings/
-
-# Executables
-*.swf
-*.air
-*.ipa
-*.apk
-
-# Project files, i.e. `.project`, `.actionScriptProperties` and `.flexProperties`
-# should NOT be excluded as they contain compiler settings and other important
-# information for Eclipse / Flash Builder.
-
 # =========================================================================
-# Ignored: local agent/IDE state, OS noise, caches, secrets and temp output.
+# TypeScript project standard ignore rules (OpenClaw plugins repository)
 # =========================================================================
+
+# --- Dependencies --------------------------------------------------------
+node_modules/
+.pnp
+.pnp.js
+.yarn/
+
+# --- Build output --------------------------------------------------------
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# --- Test / coverage -----------------------------------------------------
+coverage/
+*.lcov
+.nyc_output/
+
+# --- Caches --------------------------------------------------------------
+.cache/
+.eslintcache
+.stylelintcache
+.npm/
+.tmp/
+
+# --- Logs ----------------------------------------------------------------
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# --- Environment + secrets -----------------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- Temp / backup / pack ------------------------------------------------
+*.tmp
+*.bak
+*.tgz
 
 # --- OS noise ------------------------------------------------------------
 .DS_Store
@@ -38,7 +60,7 @@ $RECYCLE.BIN/
 *.swo
 *~
 
-# --- Local agent tooling state (machine-specific, never skill source) ----
+# --- Local agent tooling state (machine-specific, never source) ----------
 # Claude Code / Qoder / Cursor / Windsurf / Aider local config and caches.
 # Add an un-ignore rule (e.g. !.qoder/rules/) if a tool config should be shared.
 .claude/
@@ -53,27 +75,7 @@ skills-lock.json
 # Project-scoped MCP config — often holds local paths / secrets.
 .mcp.json
 
-# --- Environment + secrets -----------------------------------------------
-.env
-.env.*
-!.env.example
-
-# --- Logs / temp ---------------------------------------------------------
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
-*.tmp
-*.bak
-
-# --- Node tooling (only relevant if a skill ships scripts) ---------------
-node_modules/
-.cache/
-dist/
-build/
-
-# --- Python tooling (only relevant if a skill ships scripts) -------------
+# --- Python tooling (only relevant if a plugin ships scripts) ------------
 __pycache__/
 *.py[cod]
 .venv/
@@ -81,4 +83,3 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-
