@@ -27,7 +27,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/1d903f9a607173908973fe0b9a78f41d49ef34282b2bbab0655c773a20712d78/index.js"
+    "entry": "dist/control-ui/2d917405bdd93e9ebc755d5397147f4ede186c5b830f2bde6b0deb2528891204/index.js"
   },
   "contracts": {
     "tools": []
