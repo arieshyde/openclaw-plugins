@@ -25,9 +25,9 @@ const DIALOG_STYLE = "--openclaw-modal-width: 760px;";
 const REVIEW_MODAL_STYLE = "--openclaw-modal-width: 50vw;";
 // 审阅对话框类名：配合注入的作用域样式把对话框钉在视口上半屏。
 const REVIEW_MODAL_CLASS = "question-enhancer-review-modal";
-// 宿主模态默认 inset:0 + margin:auto 垂直居中；覆盖为顶边贴视口顶、高度不超过半屏，
-// 让输入框留在下半屏可见。light DOM 原生 dialog，外部选择器可达。
-const REVIEW_MODAL_CSS = `openclaw-modal-dialog.${REVIEW_MODAL_CLASS} .oc-modal-dialog{inset:0 0 auto 0;margin:0 auto;max-height:50dvh;}`;
+// 宿主模态默认 inset:0 + margin:auto 垂直居中；覆盖为顶边距视口顶 2cm（CN 2026-12-13 定案，
+// CSS 物理单位，约合 75.6px）、高度不超过半屏，让输入框留在下半屏可见。light DOM 原生 dialog，外部选择器可达。
+const REVIEW_MODAL_CSS = `openclaw-modal-dialog.${REVIEW_MODAL_CLASS} .oc-modal-dialog{inset:2cm 0 auto 0;margin:0 auto;max-height:50dvh;}`;
 
 // 宿主图标库 pencilSparkles 的路径数据（lucide pencil-sparkles），欢迎页桥接按钮内联使用。
 const PENCIL_SPARKLES_PATHS = [
@@ -202,6 +202,19 @@ function openReviewDialog(
       content,
       onCancel: closeAsDismiss,
     });
+    // 审阅期间底层页面不可操作（CN 2026-12-13 定案）：宿主在原生 dialog 上以捕获阶段
+    // mousedown 监听背景点击（e.target===dialog）并关闭对话框，导致点底层即弃审阅。
+    // 在容器捕获阶段先拦截背景点击，对话框保持打开，仅 使用/放弃/Esc 可关闭。
+    // 容器先于 dialog 存在，监听器挂在容器上按事件时查询 dialog，规避宿主懒加载升级时序。
+    const swallowBackdropClick = (event: MouseEvent) => {
+      const nativeDialog = container.querySelector("dialog");
+      if (nativeDialog && event.target === nativeDialog) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    container.addEventListener("mousedown", swallowBackdropClick, true);
+    container.addEventListener("click", swallowBackdropClick, true);
     closeActiveReviewDialog = closeAsDismiss;
   });
 }
@@ -291,6 +304,7 @@ function makeWelcomeButton(label: string): {
 
 type WelcomeBridge = {
   composer: HTMLElement;
+  textarea: HTMLTextAreaElement;
   controller: AbortController;
   sync: () => void;
   roots: HTMLElement[];
@@ -430,7 +444,7 @@ function installWelcomeBridge(
       }
       sync();
     }
-    bridge = { composer, controller, sync, roots: [enhance.root] };
+    bridge = { composer, textarea, controller, sync, roots: [enhance.root] };
   };
 
   const scan = () => {
@@ -444,7 +458,12 @@ function installWelcomeBridge(
       detach();
       return;
     }
-    if (bridge?.composer === composer) {
+    // 除 composer 外还须比对输入框节点：宿主重渲染可能保留 composer 但替换 textarea，
+    // 旧监听器随之失效，输入不再解锁按钮；发现替换即重新挂接。
+    const textarea = composer.querySelector<HTMLTextAreaElement>(
+      "textarea.new-session-page__message",
+    );
+    if (bridge?.composer === composer && bridge.textarea === textarea) {
       return;
     }
     detach();
@@ -454,9 +473,16 @@ function installWelcomeBridge(
   const observer = new MutationObserver(scan);
   observer.observe(document.body, { childList: true, subtree: true });
   scan();
+  // 宿主从 IndexedDB 回填草稿不派发 input 事件，attach 可能早于回填读到空值，
+  // 按钮会卡在置灰（CN 2026-12-13 报障）；周期兜底同步，草稿就绪即解锁。
+  const syncTimer = setInterval(() => {
+    scan();
+    bridge?.sync();
+  }, 500);
 
   return () => {
     disposed = true;
+    clearInterval(syncTimer);
     observer.disconnect();
     document.removeEventListener("click", onNewSessionClick, true);
     detach();
