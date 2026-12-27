@@ -4,6 +4,7 @@ import {
   type FeatureClientContract,
 } from "openclaw/plugin-sdk/feature-contract";
 import type { contract } from "../contract.js";
+import { createProposalStore } from "./state.js";
 
 // 浏览器包只携带路由元数据；输入、输出 schema 仍由后端规范契约提供。
 const browserContract = {
@@ -13,8 +14,6 @@ const browserContract = {
   },
 } satisfies FeatureClientContract<typeof contract>;
 
-// 仅保留当前页面最近一次成功增强的非空结果，供「全文」动作读取。
-let latestEnhancedText = "";
 // 当前打开的全文对话框关闭器；新一轮增强开始时关闭旧对话框，避免残留上一轮全文。
 let closeActiveFulltextDialog: (() => void) | undefined;
 // 当前打开的欢迎页审阅对话框关闭器；新一轮增强开始时放弃旧审阅，保证同一时刻只有一个审阅框。
@@ -25,9 +24,10 @@ const DIALOG_STYLE = "--openclaw-modal-width: 760px;";
 const REVIEW_MODAL_STYLE = "--openclaw-modal-width: 50vw;";
 // 审阅对话框类名：配合注入的作用域样式把对话框钉在视口上半屏。
 const REVIEW_MODAL_CLASS = "question-enhancer-review-modal";
-// 宿主模态默认 inset:0 + margin:auto 垂直居中；覆盖为顶边距视口顶 2cm（CN 2026-12-13 定案，
-// CSS 物理单位，约合 75.6px）、高度不超过半屏，让输入框留在下半屏可见。light DOM 原生 dialog，外部选择器可达。
-const REVIEW_MODAL_CSS = `openclaw-modal-dialog.${REVIEW_MODAL_CLASS} .oc-modal-dialog{inset:2cm 0 auto 0;margin:0 auto;max-height:50dvh;}`;
+// 宿主模态默认 inset:0 + margin:auto 垂直居中；覆盖为顶边距 clamp(96px, 15dvh, 160px)
+// （Material 弹窗距视口边缘不小于 24dp，桌面弹窗常用 15vh 顶部偏移，取 8px 网格下限 96px）、
+// 高度不超过半屏，让输入框留在下半屏可见。light DOM 原生 dialog，外部选择器可达。
+const REVIEW_MODAL_CSS = `openclaw-modal-dialog.${REVIEW_MODAL_CLASS} .oc-modal-dialog{inset:clamp(96px, 15dvh, 160px) 0 auto 0;margin:0 auto;max-height:50dvh;}`;
 
 // 宿主图标库 pencilSparkles 的路径数据（lucide pencil-sparkles），欢迎页桥接按钮内联使用。
 const PENCIL_SPARKLES_PATHS = [
@@ -41,10 +41,16 @@ const PENCIL_SPARKLES_PATHS = [
   "M9 2v2",
 ];
 
-function buildTextPanel(text: string, maxHeight = "60vh"): HTMLElement {
+function buildTextPanel(
+  text: string,
+  maxHeight = "60vh",
+  accessibleLabel = "增强后的提示词",
+): HTMLElement {
   const fullText = document.createElement("div");
   fullText.textContent = text;
   fullText.tabIndex = 0;
+  fullText.setAttribute("role", "region");
+  fullText.setAttribute("aria-label", accessibleLabel);
   fullText.style.whiteSpace = "pre-wrap";
   // 滚动条轨道常显：内容不足时原生呈禁用态，超出时启用可滚动。
   fullText.style.overflowY = "scroll";
@@ -70,13 +76,26 @@ function buildDialogShell(): {
   const content = document.createElement("div");
   content.style.display = "flex";
   content.style.flexDirection = "column";
-  content.style.gap = "12px";
-  content.style.padding = "4px 2px";
+  // 弹窗内容四周留白 24px（Material 对话框内容边距），底部收至 20px。
+  content.style.gap = "16px";
+  content.style.padding = "24px 24px 20px";
+  content.style.boxSizing = "border-box";
   const actions = document.createElement("div");
   actions.style.display = "flex";
   actions.style.justifyContent = "flex-end";
   actions.style.gap = "8px";
   return { container, content, actions };
+}
+
+function buildDialogTitle(text: string): HTMLElement {
+  const title = document.createElement("h2");
+  title.textContent = text;
+  title.style.margin = "0";
+  title.style.fontSize = "16px";
+  title.style.fontWeight = "600";
+  title.style.lineHeight = "1.4";
+  title.style.color = "var(--text)";
+  return title;
 }
 
 function makeButton(label: string, ghost = false): HTMLButtonElement {
@@ -85,6 +104,66 @@ function makeButton(label: string, ghost = false): HTMLButtonElement {
   button.className = ghost ? "btn btn--sm btn--ghost" : "btn btn--sm";
   button.textContent = label;
   return button;
+}
+
+const ENHANCER_TASK_TITLES = ["正在增强提示词", "增强后的提示词（审阅后发送）"];
+
+// 宿主任务卡没有对外 dismiss 接口；发送时点击卡片的取消/放弃按钮结束任务。
+function dismissEnhancerTaskCard(): void {
+  for (const card of document.querySelectorAll<HTMLElement>(
+    ".agent-chat__composer-task",
+  )) {
+    if (card.getClientRects().length === 0) {
+      continue;
+    }
+    const text = card.textContent ?? "";
+    if (!ENHANCER_TASK_TITLES.some((title) => text.includes(title))) {
+      continue;
+    }
+    const button = card.querySelector<HTMLButtonElement>("button.btn--ghost");
+    if (button && !button.disabled) {
+      button.click();
+      return;
+    }
+  }
+}
+
+// 发送消息时无论任务卡处于生成中、待审阅还是失败状态，都将其关闭。
+function installTaskCardSendDismiss(): () => void {
+  const onSendClick = (event: MouseEvent) => {
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const button = target.closest<HTMLButtonElement>("button.chat-send-btn");
+    if (
+      !button ||
+      button.classList.contains("chat-send-btn--stop") ||
+      button.disabled
+    ) {
+      return;
+    }
+    dismissEnhancerTaskCard();
+  };
+  const onSendKeydown = (event: KeyboardEvent) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) {
+      return;
+    }
+    const target = event.target;
+    if (
+      !(target instanceof HTMLTextAreaElement) ||
+      !target.value.trim()
+    ) {
+      return;
+    }
+    dismissEnhancerTaskCard();
+  };
+  document.addEventListener("click", onSendClick, true);
+  document.addEventListener("keydown", onSendKeydown, true);
+  return () => {
+    document.removeEventListener("click", onSendClick, true);
+    document.removeEventListener("keydown", onSendKeydown, true);
+  };
 }
 
 // 全文对话框：会话页「全文」动作使用（欢迎页审阅对话框自带滚动面板，不再复用）。
@@ -100,7 +179,7 @@ function openFulltextDialog(
   closeActiveFulltextDialog?.();
 
   const { container, content, actions } = buildDialogShell();
-  const fullText = buildTextPanel(text);
+  const fullText = buildTextPanel(text, "60vh", "增强后的提示词全文");
 
   const copyStatus = document.createElement("div");
   copyStatus.setAttribute("role", "status");
@@ -120,7 +199,7 @@ function openFulltextDialog(
 
   const closeButton = makeButton("关闭");
   actions.append(copyButton, closeButton);
-  content.append(fullText, copyStatus, actions);
+  content.append(buildDialogTitle("增强后的提示词"), fullText, copyStatus, actions);
   document.body.append(container);
 
   let closed = false;
@@ -166,8 +245,12 @@ function openReviewDialog(
     const useButton = makeButton("使用");
     const dismissButton = makeButton("放弃", true);
     actions.append(dismissButton, useButton);
-    // 面板限高 40dvh：对话框总高半屏以内，长文本面板内滚动，操作区始终可见。
-    content.append(buildTextPanel(text, "40dvh"), actions);
+    // 面板限高扣除标题、间距与操作区，对话框总高半屏以内，长文本面板内滚动，操作区始终可见。
+    content.append(
+      buildDialogTitle("增强后的提示词"),
+      buildTextPanel(text, "calc(50dvh - 150px)", "增强后的提示词预览"),
+      actions,
+    );
     document.body.append(container);
 
     let closed = false;
@@ -196,7 +279,7 @@ function openReviewDialog(
     signal.addEventListener("abort", onAbort, { once: true });
     dialog = host.components.mountDialog(container, {
       label: "增强后的提示词（审阅后发送）",
-      description: "接受则替换草稿，放弃则保留原草稿。",
+      description: "接受则替换草稿，放弃则保留原草稿；不会自动发送。",
       style: REVIEW_MODAL_STYLE,
       className: REVIEW_MODAL_CLASS,
       content,
@@ -233,7 +316,7 @@ function openErrorDialog(
   body.style.color = "var(--text)";
   const closeButton = makeButton("关闭");
   actions.append(closeButton);
-  content.append(body, actions);
+  content.append(buildDialogTitle("提示词增强"), body, actions);
   document.body.append(container);
   let closed = false;
   let dialog: ReturnType<typeof host.components.mountDialog> | undefined;
@@ -271,6 +354,12 @@ function setTextareaDraft(textarea: HTMLTextAreaElement, value: string): void {
   }
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
   textarea.focus();
+}
+
+function readableError(error: unknown): string {
+  const message = error instanceof Error ? error.message.trim() : "";
+  // 后端模型错误已脱敏；空消息使用通用提示。
+  return message || "提示词增强失败，请稍后重试。";
 }
 
 function makeWelcomeButton(label: string): {
@@ -379,7 +468,10 @@ function installWelcomeBridge(
     const setTip = (root: HTMLElement, label: string) => {
       (root as HTMLElement & { content?: string }).content = label;
     };
-    setTip(enhance.root, "增强");
+    setTip(
+      enhance.root,
+      "增强：完整草稿将发送给增强模型并消耗一次模型调用；不会自动发送",
+    );
 
     const sync = () => {
       const draftReady = textarea.value.trim().length > 0;
@@ -400,7 +492,6 @@ function installWelcomeBridge(
         // 审阅中再增强：放弃旧审阅，避免双对话框与状态串轮。
         closeActiveReviewDialog?.();
         phase = "working";
-        latestEnhancedText = "";
         closeActiveFulltextDialog?.();
         sync();
         try {
@@ -408,7 +499,6 @@ function installWelcomeBridge(
           if (signal.aborted || myRun !== runSeq) {
             return;
           }
-          latestEnhancedText = result.text;
           phase = "review";
           sync();
           await openReviewDialog(
@@ -417,15 +507,13 @@ function installWelcomeBridge(
             (text) => setTextareaDraft(textarea, text),
             signal,
           );
-        } catch {
+        } catch (error) {
           if (!signal.aborted && myRun === runSeq) {
-            openErrorDialog(host, "提示词增强失败，请稍后重试。", signal);
+            openErrorDialog(host, readableError(error), signal);
           }
         } finally {
           if (myRun === runSeq) {
             phase = "idle";
-            // 审阅结束（接受或放弃）即失效全文，与会话页口径一致。
-            latestEnhancedText = "";
             if (!signal.aborted) {
               sync();
             }
@@ -492,36 +580,51 @@ function installWelcomeBridge(
 export default defineControlUiPlugin({
   id: "question-enhancer",
   activate(host) {
+    // 每次激活独立持有存储，旧激活的迟到任务不能触碰新激活的同序号运行。
+    // 欢迎页使用局部审阅状态，不写入此存储。
+    const proposals = createProposalStore();
     const feature = createFeatureClient<typeof contract>(browserContract, host);
+    closeActiveFulltextDialog?.();
+    closeActiveReviewDialog?.();
 
     host.ui.registerAction({
       id: "enhance-draft",
       label: "增强",
       icon: "pencilSparkles",
       placement: "composer",
-      resolve({ draft }) {
-        return { disabled: !(draft ?? "").trim() };
+      resolve({ draft, sessionKey, agentId }) {
+        return {
+          disabled:
+            !(draft ?? "").trim() || proposals.isWorking({ sessionKey, agentId }),
+        };
       },
       async run({ composer, sessionKey, agentId }) {
         if (!composer) {
           return;
         }
+        const scope = { sessionKey, agentId };
         const draft = composer.draft.trim();
-        if (!draft) {
+        if (!draft || proposals.isWorking(scope)) {
           return;
         }
 
-        // 新增强开始时清除旧结果并关闭仍开着的旧全文对话框，避免残留上一轮文本。
-        latestEnhancedText = "";
         closeActiveFulltextDialog?.();
-        host.ui.invalidate();
         const task = composer.startTask({ title: "正在增强提示词" });
+        const run = proposals.begin(scope);
+        host.ui.invalidate();
+        const finish = () => {
+          proposals.finish(scope, run);
+          host.ui.invalidate();
+        };
+        // 功能契约暂不传递调用方取消信号；取消后立即释放界面状态，迟到结果由序号与 signal 拒绝。
+        task.signal.addEventListener("abort", finish, { once: true });
         try {
           task.update({
             steps: [
               { label: "读取当前草稿", state: "done" },
               { label: "生成结构化提示词", state: "running" },
             ],
+            summary: "完整草稿将发送给增强模型并消耗一次模型调用；完成后可审阅，不会自动发送。",
           });
           const result = await feature.invoke(
             "enhance",
@@ -529,7 +632,10 @@ export default defineControlUiPlugin({
             { sessionKey, agentId },
           );
           task.signal.throwIfAborted();
-          latestEnhancedText = result.text;
+          const proposal = { text: result.text };
+          if (!proposals.publish(scope, run, proposal)) {
+            return;
+          }
           host.ui.invalidate();
           task.update({
             steps: [
@@ -537,16 +643,17 @@ export default defineControlUiPlugin({
               { label: "生成结构化提示词", state: "done" },
             ],
           });
+
           await task.propose(result.text, {
             title: "增强后的提示词（审阅后发送）",
           });
-          // 审阅结束（接受或放弃）即失效全文：回答完成后「全文」保持置灰不可点。
-          latestEnhancedText = "";
-          host.ui.invalidate();
-        } catch {
+        } catch (error) {
           if (!task.signal.aborted) {
-            task.fail("提示词增强失败，请稍后重试。");
+            task.fail(readableError(error));
           }
+        } finally {
+          task.signal.removeEventListener("abort", finish);
+          finish();
         }
       },
     });
@@ -555,11 +662,15 @@ export default defineControlUiPlugin({
       id: "question-enhancer.fulltext",
       label: "全文",
       placement: "composer",
-      resolve() {
-        return { disabled: !latestEnhancedText.trim() };
+      resolve({ sessionKey, agentId }) {
+        const proposal = proposals.get({ sessionKey, agentId });
+        return { disabled: !proposal?.text.trim() };
       },
-      run({ signal }) {
-        openFulltextDialog(host, latestEnhancedText, signal);
+      run({ signal, sessionKey, agentId }) {
+        const proposal = proposals.get({ sessionKey, agentId });
+        if (proposal) {
+          openFulltextDialog(host, proposal.text, signal);
+        }
       },
     });
 
@@ -574,8 +685,13 @@ export default defineControlUiPlugin({
     styleEl.textContent = REVIEW_MODAL_CSS;
     document.head.append(styleEl);
     const disposeBridge = installWelcomeBridge(host, feature);
+    const disposeTaskDismiss = installTaskCardSendDismiss();
     return () => {
       disposeBridge();
+      disposeTaskDismiss();
+      proposals.clear();
+      closeActiveFulltextDialog?.();
+      closeActiveReviewDialog?.();
       styleEl.remove();
     };
   },

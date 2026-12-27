@@ -2,7 +2,7 @@
   "id": "question-enhancer",
   "name": "问题增强器",
   "description": "提供手动提示词增强与增强全文查看。",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "categories": [
     "context"
   ],
@@ -15,7 +15,7 @@
     "properties": {
       "model": {
         "type": "string",
-        "default": "maas-aliyun/deepseek-v4.1-flash-1017",
+        "default": "maas-aliyun/deepseek-v4.1-flash-1214",
         "description": "用于问题增强的模型引用。"
       },
       "timeoutMs": {
@@ -27,7 +27,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/a527edb56933716c87bf969e6a43f86c612133d36ad51897ef85afdd9994473c/index.js"
+    "entry": "dist/control-ui/934aaead581a9ba96cb86c80dc1e7c5a1402c1f21d0ea33ac9359f6036c45271/index.js"
   },
   "contracts": {
     "tools": []
